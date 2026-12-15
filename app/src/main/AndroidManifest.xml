@@ -1,16 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 시험 4: 카톡 위에 떠 있는 버튼 -->
+    <!-- 카톡 위에 떠 있는 '이모' 버튼 -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- 카카오톡 설치 여부·버전 확인용 -->
-    <queries>
-        <package android:name="com.kakao.talk" />
-    </queries>
+    <!-- 사진갤러리(휴대폰 앨범) 보기 -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
 
     <application
         android:allowBackup="false"
@@ -28,7 +29,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- 시험 5: 카톡 등에서 '공유'로 그림을 받아 저장 -->
+            <!-- 카톡 등에서 '공유 → 나만의 이모'로 그림 저장 -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -41,21 +42,6 @@
             </intent-filter>
         </activity>
 
-        <!-- 시험 2: 전용 키보드 -->
-        <service
-            android:name=".EmoKeyboard"
-            android:exported="true"
-            android:label="@string/ime_name"
-            android:permission="android.permission.BIND_INPUT_METHOD">
-            <intent-filter>
-                <action android:name="android.view.InputMethod" />
-            </intent-filter>
-            <meta-data
-                android:name="android.view.im"
-                android:resource="@xml/method" />
-        </service>
-
-        <!-- 시험 4: 떠 있는 버튼 -->
         <service
             android:name=".BubbleService"
             android:exported="false"

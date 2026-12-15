@@ -2,32 +2,34 @@ package com.emobox.sendtest
 
 import android.Manifest
 import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
+import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
-import android.view.inputmethod.InputMethodManager
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
-import android.widget.HorizontalScrollView
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
 
 /**
- * 이모 전송 시험 앱 — 카톡 대화방에 그림을 넣는 4가지 방법을 실제로 시험하고 결과를 기록한다.
- *  1. 복사 → 붙여넣기   2. 전용 키보드   3. 공유하기   4. 떠 있는 버튼   (+5. 공유로 받아 저장)
+ * 나만의 이모 — 앱 화면
+ *  · 떠 있는 버튼 켜기/끄기
+ *  · ＋ 그림·사진 추가 (이름·분류·종류 정하고 저장)
+ *  · 분류별로 보기, 그림을 눌러 복사·즐겨찾기·이름/분류 바꾸기·삭제
  */
 class MainActivity : Activity() {
 
@@ -35,216 +37,269 @@ class MainActivity : Activity() {
     private val muted = Color.parseColor("#666D8F")
     private val accent = Color.parseColor("#FF5C7A")
 
-    private lateinit var root: LinearLayout
-    private lateinit var thumbs: LinearLayout
-    private var selected: File? = null
-    private lateinit var kbdLog: TextView
+    private lateinit var picker: PickerView
     private lateinit var bubbleBtn: Button
-    private lateinit var memo: EditText
-    private val resultLabels = mutableMapOf<String, TextView>()
+    private lateinit var bubbleState: TextView
     private var wantBubble = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        EmoStore.ensureSamples(this)
+        EmoStore.all(this)
         buildUi()
         handleIncoming(intent)
+        if (EmoStore.prefs(this).getBoolean("bubble_on", false) && Settings.canDrawOverlays(this) && !BubbleService.running) {
+            startBubble(quiet = true)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleIncoming(intent)
     }
 
     override fun onResume() {
         super.onResume()
-        refreshThumbs()
-        refreshKbdLog()
         if (wantBubble && Settings.canDrawOverlays(this) && !BubbleService.running) {
             wantBubble = false
             startBubble()
         }
-        bubbleBtn.text = if (BubbleService.running) "떠 있는 버튼 끄기" else "떠 있는 버튼 켜기"
+        updateBubbleUi()
+        picker.reload()
     }
 
     // ---------------- 화면 ----------------
+
     private fun buildUi() {
-        root = LinearLayout(this).apply {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(20), dp(16), dp(40))
             setBackgroundColor(Color.parseColor("#EEF1F9"))
-        }
-        val scroll = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#EEF1F9"))
+            setPadding(dp(16), dp(16), dp(16), dp(8))
             fitsSystemWindows = true
-            addView(root)
         }
-        setContentView(scroll)
+        setContentView(root)
 
-        root.addView(text("이모 전송 시험", 24f, bold = true))
-        root.addView(text("카톡 대화방에 그림을 넣는 방법이 실제로 되는지 확인하는 시험용 앱이에요. 각 시험 후 결과 버튼을 눌러 기록해 주세요.", 14f, color = muted))
-        root.addView(text("기기: ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n카카오톡: ${EmoStore.kakaoVersion(this)}", 12.5f, color = muted).apply { setPadding(0, dp(8), 0, 0) })
-
-        // 시험 그림
-        val pick = card("시험할 그림 고르기", "그림을 눌러 고르세요. PNG·움짤(GIF)·사진(JPG)을 각각 시험해 보면 좋아요.")
-        thumbs = LinearLayout(this)
-        pick.addView(HorizontalScrollView(this).apply { addView(thumbs) }, LinearLayout.LayoutParams(-1, dp(96)))
-        pick.addView(button("내 그림 추가 (갤러리)") {
-            startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).apply {
-                type = "image/*"; putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                addCategory(Intent.CATEGORY_OPENABLE)
-            }, 10)
+        root.addView(TextView(this).apply {
+            text = "나만의 이모"
+            textSize = 24f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ink)
+        })
+        root.addView(TextView(this).apply {
+            text = "카톡에서 분홍 ‘이모’ 버튼 → 그림 누르기 → 입력창을 길게 눌러 ‘붙여넣기’"
+            textSize = 13.5f
+            setTextColor(muted)
+            setPadding(0, dp(2), 0, dp(10))
         })
 
-        // 시험 1
-        val t1 = card("시험 1 · 복사 → 붙여넣기", "① 아래 버튼으로 복사  ② 카톡 대화방 입력창을 길게 누르기  ③ ‘붙여넣기’ → 그림이 들어가나요?")
-        t1.addView(row(button("고른 그림 복사") {
-            selected?.let { EmoStore.copyToClipboard(this, it); toast("복사했어요. 카톡에서 입력창을 길게 눌러 보세요") } ?: toast("먼저 그림을 고르세요")
-        }, button("카톡 열기") { openKakao() }))
-        t1.addView(results("t1", listOf("그림으로 들어감", "글자(주소)만 들어감", "붙여넣기 메뉴 없음")))
-
-        // 시험 2
-        val t2 = card("시험 2 · 전용 키보드", "① ‘키보드 켜기’에서 ‘이모 시험 키보드’ 켜기  ② 카톡 입력창에서 ‘키보드 바꾸기’  ③ 그림을 누르면 바로 들어가나요? 키보드 위쪽 글에 지원 여부가 나와요.")
-        t2.addView(row(button("키보드 켜기") { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
-            button("키보드 바꾸기") { getSystemService(InputMethodManager::class.java).showInputMethodPicker() }))
-        kbdLog = text("", 12.5f, color = muted)
-        t2.addView(kbdLog)
-        t2.addView(results("t2", listOf("바로 들어감", "복사로만 됨", "안 됨")))
-
-        // 시험 3
-        val t3 = card("시험 3 · 공유하기", "고른 그림을 카톡으로 공유해요. 대화방을 다시 골라야 하는지, 그림이 제대로 가는지 확인하세요.")
-        t3.addView(row(button("카톡으로 바로 공유") { share(true) }, button("앱 골라서 공유") { share(false) }))
-        t3.addView(results("t3", listOf("잘 감 (대화방 선택 필요)", "잘 감 (보던 방으로 바로)", "안 됨")))
-
-        // 시험 4
-        val t4 = card("시험 4 · 떠 있는 버튼", "① 버튼 켜기 (처음엔 ‘다른 앱 위에 표시’ 권한을 켜야 해요)  ② 카톡 대화방에서 분홍 ‘이모’ 버튼 누르기  ③ 그림 탭 = 복사 → 입력창 길게 눌러 붙여넣기 / 그림 길게 = 카톡 공유")
-        bubbleBtn = button("떠 있는 버튼 켜기") { toggleBubble() }
-        t4.addView(bubbleBtn)
-        t4.addView(results("t4", listOf("편하게 보냄", "되지만 불편", "안 됨")))
-
-        // 시험 5
-        val t5 = card("시험 5 · 카톡에서 받은 그림 저장", "카톡 대화방에서 받은 그림을 길게 누르기 → 공유 → ‘이모 전송 시험’을 고르면 이 앱에 저장되나요?")
-        t5.addView(results("t5", listOf("저장됨", "목록에 앱이 없음", "안 됨")))
-
-        // 결과
-        val sum = card("결과 보내기", "메모를 남기고 ‘결과 복사’를 누른 뒤, Claude와의 대화창에 붙여넣어 주세요.")
-        memo = EditText(this).apply {
-            hint = "메모 (예: 움짤은 멈춘 그림으로 감, 붙여넣기 2번 눌러야 함)"
-            minLines = 2; textSize = 14f
-            setText(EmoStore.get(this@MainActivity, "memo") ?: "")
+        // 떠 있는 버튼
+        val card = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = round(Color.WHITE, 16)
+            setPadding(dp(14), dp(8), dp(8), dp(8))
         }
-        sum.addView(memo)
-        sum.addView(button("결과 복사", primary = true) { copyReport() })
-    }
-
-    private fun card(title: String, desc: String): LinearLayout {
-        val c = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-            background = GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(18).toFloat() }
+        bubbleState = TextView(this).apply { textSize = 13.5f; setTextColor(ink) }
+        card.addView(bubbleState, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        bubbleBtn = Button(this).apply {
+            isAllCaps = false
+            textSize = 14f
+            setOnClickListener { toggleBubble() }
         }
-        c.addView(text(title, 17f, bold = true))
-        c.addView(text(desc, 13.5f, color = muted).apply { setPadding(0, dp(4), 0, dp(8)) })
-        root.addView(c, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
-        return c
-    }
+        card.addView(bubbleBtn)
+        root.addView(card, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-    private fun text(s: String, size: Float, bold: Boolean = false, color: Int = ink) = TextView(this).apply {
-        text = s; textSize = size; setTextColor(color)
-        if (bold) typeface = Typeface.DEFAULT_BOLD
-        setLineSpacing(0f, 1.15f)
-    }
+        // 추가
+        root.addView(Button(this).apply {
+            text = "＋ 그림·사진 추가"
+            isAllCaps = false
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            background = round(accent, 14)
+            setOnClickListener { pickImages() }
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(10) })
 
-    private fun button(label: String, primary: Boolean = false, onClick: () -> Unit) = Button(this).apply {
-        text = label; isAllCaps = false; textSize = 14f
-        if (primary) { setTextColor(Color.WHITE); background = GradientDrawable().apply { setColor(accent); cornerRadius = dp(12).toFloat() } }
-        setOnClickListener { onClick() }
-    }
-
-    private fun row(vararg views: View) = LinearLayout(this).apply {
-        views.forEach { addView(it, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) }) }
-    }
-
-    private fun results(key: String, options: List<String>): View {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(6), 0, 0) }
-        val label = text("", 13f, bold = true, color = accent)
-        resultLabels[key] = label
-        fun show() { label.text = EmoStore.get(this, key)?.let { "기록: $it" } ?: "기록: 아직 안 함" }
-        val chips = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        options.forEach { o ->
-            chips.addView(Button(this).apply {
-                text = o; isAllCaps = false; textSize = 13f
-                setOnClickListener { EmoStore.put(this@MainActivity, key, o); show() }
-            })
+        // 그림 고르기
+        picker = PickerView(this, false, object : PickerView.Listener {
+            override fun onPick(item: Any) = showItemMenu(item)
+            override fun onLongPick(item: Any) = showItemMenu(item)
+            override fun onNeedMediaPermission() = askMedia()
+        })
+        val box = LinearLayout(this).apply {
+            background = round(Color.WHITE, 18)
+            setPadding(dp(12), dp(12), dp(12), dp(4))
         }
-        show()
-        box.addView(label); box.addView(chips)
-        return box
+        box.addView(picker, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT))
+        root.addView(box, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(10) })
     }
 
-    private fun refreshThumbs() {
-        thumbs.removeAllViews()
-        val files = EmoStore.list(this)
-        if (selected == null || selected?.exists() != true) selected = files.firstOrNull()
-        files.forEach { f ->
-            thumbs.addView(ImageView(this).apply {
-                setImageBitmap(EmoStore.thumb(f, dp(84)))
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                setPadding(dp(4), dp(4), dp(4), dp(4))
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#EEF1F9")); cornerRadius = dp(14).toFloat()
-                    if (f == selected) setStroke(dp(3), accent)
-                }
-                contentDescription = f.name
-                setOnClickListener { selected = f; refreshThumbs() }
-            }, LinearLayout.LayoutParams(dp(88), dp(88)).apply { marginEnd = dp(8) })
+    private fun updateBubbleUi() {
+        if (BubbleService.running) {
+            bubbleState.text = "떠 있는 버튼: 켜짐\n카톡 화면 오른쪽의 분홍 버튼을 누르세요"
+            bubbleBtn.text = "끄기"
+        } else {
+            bubbleState.text = "떠 있는 버튼: 꺼짐\n켜면 카톡 위에 분홍 ‘이모’ 버튼이 떠요"
+            bubbleBtn.text = "켜기"
         }
     }
 
-    private fun refreshKbdLog() {
-        val lines = EmoStore.all(this).filterKeys { it.startsWith("kbd_") }
-            .entries.sortedBy { it.key }
-            .map { (k, v) -> (if (k.startsWith("kbd_types_")) "지원형식 " + k.removePrefix("kbd_types_") else "마지막 결과 " + k.removePrefix("kbd_last_")) + ": " + v }
-        kbdLog.text = if (lines.isEmpty()) "키보드 기록: 아직 없음" else "키보드 자동 기록\n" + lines.joinToString("\n")
-    }
-
-    // ---------------- 동작 ----------------
-    private fun openKakao() {
-        val i = packageManager.getLaunchIntentForPackage(EmoStore.KAKAO)
-        if (i != null) startActivity(i) else toast("카카오톡이 설치되어 있지 않아요")
-    }
-
-    private fun share(toKakao: Boolean) {
-        val f = selected ?: return toast("먼저 그림을 고르세요")
-        try { startActivity(EmoStore.shareIntent(this, f, toKakao)) }
-        catch (e: Exception) { toast("공유할 수 없어요: ${e.javaClass.simpleName}") }
-    }
+    // ---------------- 떠 있는 버튼 ----------------
 
     private fun toggleBubble() {
         if (BubbleService.running) {
             stopService(Intent(this, BubbleService::class.java))
-            bubbleBtn.text = "떠 있는 버튼 켜기"; return
-        }
-        if (!Settings.canDrawOverlays(this)) {
-            wantBubble = true
-            toast("목록에서 ‘이모 전송 시험’을 찾아 허용한 뒤 뒤로 가기를 누르세요")
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            EmoStore.prefs(this).edit().putBoolean("bubble_on", false).apply()
+            bubbleBtn.postDelayed({ updateBubbleUi() }, 200)
             return
         }
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 20)
+        if (!Settings.canDrawOverlays(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("처음 한 번만 허용해 주세요")
+                .setMessage("다음 화면에서 ‘나만의 이모’의 ‘다른 앱 위에 표시’를 켠 뒤, 뒤로 가기를 누르세요.\n돌아오면 버튼이 자동으로 켜져요.")
+                .setPositiveButton("허용하러 가기") { _, _ ->
+                    wantBubble = true
+                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                }
+                .setNegativeButton("취소", null)
+                .show()
+            return
         }
         startBubble()
     }
 
-    private fun startBubble() {
+    private fun startBubble(quiet: Boolean = false) {
+        if (Build.VERSION.SDK_INT >= 33 && !EmoStore.prefs(this).getBoolean("asked_notif", false) &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            EmoStore.prefs(this).edit().putBoolean("asked_notif", true).apply()
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 20)
+        }
         try {
             startForegroundService(Intent(this, BubbleService::class.java))
-            bubbleBtn.text = "떠 있는 버튼 끄기"
-            toast("켜졌어요. 화면 오른쪽의 분홍 ‘이모’ 버튼을 확인하고 카톡을 열어 보세요")
+            EmoStore.prefs(this).edit().putBoolean("bubble_on", true).apply()
+            if (!quiet) toast("켜졌어요. 카톡을 열어 분홍 ‘이모’ 버튼을 눌러 보세요")
         } catch (e: Exception) {
-            EmoStore.put(this, "bubble_error", "${e.javaClass.simpleName}: ${e.message}")
-            toast("버튼을 켜지 못했어요: ${e.javaClass.simpleName}")
+            EmoStore.prefs(this).edit().putString("last_error", "start: ${e.javaClass.simpleName}: ${e.message}").apply()
+            if (!quiet) toast("버튼을 켜지 못했어요: ${e.javaClass.simpleName}")
+        }
+        bubbleBtn.postDelayed({ updateBubbleUi() }, 300)
+    }
+
+    // ---------------- 사진 접근 ----------------
+
+    private fun askMedia() {
+        val perm = EmoStore.mediaPermission()
+        val p = EmoStore.prefs(this)
+        if (p.getBoolean("asked_media", false) && !shouldShowRequestPermissionRationale(perm)) {
+            toast("설정 → 권한 → 사진(저장공간)을 ‘허용’으로 바꿔 주세요")
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            return
+        }
+        p.edit().putBoolean("asked_media", true).apply()
+        requestPermissions(arrayOf(perm), 30)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 30) {
+            if (EmoStore.hasMediaPermission(this)) picker.showCat(EmoStore.GALLERY) else picker.reload()
+        }
+    }
+
+    // ---------------- 그림 메뉴 ----------------
+
+    private fun showItemMenu(item: Any) {
+        when (item) {
+            is Emo -> {
+                val albumLabel = if (EmoStore.canSaveToAlbum) "휴대폰 앨범(이모_${item.sub})에 저장" else null
+                val opts = listOfNotNull(
+                    "복사하기 (붙여넣기용)",
+                    if (item.fav) "즐겨찾기 해제" else "★ 즐겨찾기에 추가",
+                    "이름·분류 바꾸기",
+                    albumLabel,
+                    "삭제",
+                )
+                AlertDialog.Builder(this)
+                    .setTitle(item.name)
+                    .setItems(opts.toTypedArray()) { _, w ->
+                        when (opts[w]) {
+                            opts[0] -> copy(item)
+                            opts[1] -> {
+                                item.fav = !item.fav
+                                EmoStore.persist(this)
+                                picker.reload()
+                                toast(if (item.fav) "즐겨찾기에 넣었어요" else "즐겨찾기에서 뺐어요")
+                            }
+                            opts[2] -> editDialog("이름·분류 바꾸기", item.name, item.cat, item.sub, album = null) { name, cat, sub, _ ->
+                                item.name = name
+                                item.cat = cat
+                                item.sub = sub
+                                EmoStore.persist(this)
+                                picker.showCat(cat, sub)
+                                toast("‘${EmoStore.catLabel(cat)} › $sub’로 옮겼어요")
+                            }
+                            albumLabel -> EmoStore.io.execute {
+                                val ok = EmoStore.saveToAlbum(this, File(EmoStore.dir(this), item.file), item.sub)
+                                runOnUiThread { toast(if (ok) "휴대폰 앨범 ‘이모_${item.sub}’에 저장했어요" else "앨범에 저장하지 못했어요") }
+                            }
+                            "삭제" -> AlertDialog.Builder(this)
+                                .setMessage("‘${item.name}’을(를) 지울까요?")
+                                .setPositiveButton("삭제") { _, _ ->
+                                    EmoStore.delete(this, item)
+                                    picker.reload()
+                                    toast("지웠어요")
+                                }
+                                .setNegativeButton("취소", null)
+                                .show()
+                        }
+                    }
+                    .show()
+            }
+            is Photo -> {
+                val opts = arrayOf("복사하기 (붙여넣기용)", "내 분류에 저장 (이름·분류 정하기)")
+                AlertDialog.Builder(this)
+                    .setTitle(item.name.ifBlank { "사진" })
+                    .setItems(opts) { _, w ->
+                        if (w == 0) copy(item) else savePhoto(item)
+                    }
+                    .show()
+            }
+        }
+    }
+
+    private fun copy(item: Any) {
+        EmoStore.copy(this, item) { ok ->
+            toast(if (ok) "복사했어요 👉 카톡 입력창을 길게 눌러 ‘붙여넣기’" else "복사하지 못했어요")
+            picker.reload()
+        }
+    }
+
+    private fun savePhoto(p: Photo) {
+        EmoStore.io.execute {
+            val r = EmoStore.importUri(this, p.uri)
+            runOnUiThread {
+                if (r == null) {
+                    toast("사진을 가져오지 못했어요")
+                } else {
+                    askAndSave(listOf(r.first), r.second, defaultCat = EmoStore.MINE, album = false)
+                }
+            }
+        }
+    }
+
+    // ---------------- 추가하기 ----------------
+
+    private fun pickImages() {
+        try {
+            startActivityForResult(
+                Intent(Intent.ACTION_GET_CONTENT).apply {
+                    type = "image/*"
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                },
+                10,
+            )
+        } catch (e: Exception) {
+            toast("사진 고르기 화면을 열 수 없어요")
         }
     }
 
@@ -255,21 +310,24 @@ class MainActivity : Activity() {
         val uris = mutableListOf<Uri>()
         data.clipData?.let { c -> for (i in 0 until c.itemCount) c.getItemAt(i).uri?.let { uris += it } }
         if (uris.isEmpty()) data.data?.let { uris += it }
-        importAll(uris)
+        importAndAsk(uris)
     }
 
-    /** 시험 5: 다른 앱에서 공유로 들어온 그림 저장 */
+    /** 카톡 등에서 ‘공유 → 나만의 이모’로 들어온 그림 */
     private fun handleIncoming(i: Intent?) {
         if (i == null) return
+        if (i.getBooleanExtra("askMedia", false)) {
+            i.removeExtra("askMedia")
+            askMedia()
+        }
         val uris = mutableListOf<Uri>()
         when (i.action) {
             Intent.ACTION_SEND -> streamOf(i)?.let { uris += it }
             Intent.ACTION_SEND_MULTIPLE -> streamListOf(i)?.let { uris += it }
             else -> return
         }
-        if (importAll(uris) > 0) EmoStore.put(this, "t5", "저장됨 (자동 기록)")
-        resultLabels["t5"]?.text = EmoStore.get(this, "t5")?.let { "기록: $it" } ?: "기록: 아직 안 함"
         i.action = null
+        importAndAsk(uris)
     }
 
     @Suppress("DEPRECATION")
@@ -282,27 +340,146 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33) i.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
         else i.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
 
-    private fun importAll(uris: List<Uri>): Int {
-        var n = 0
-        uris.forEach { u -> EmoStore.importUri(this, u)?.let { selected = it; n++ } }
-        toast(if (n > 0) "${n}장 저장했어요" else "그림을 저장하지 못했어요")
-        if (::thumbs.isInitialized) refreshThumbs()
-        return n
+    private fun importAndAsk(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        EmoStore.io.execute {
+            val got = uris.mapNotNull { EmoStore.importUri(this, it) }
+            runOnUiThread {
+                if (got.isEmpty()) {
+                    toast("그림을 가져오지 못했어요")
+                } else {
+                    if (got.size < uris.size) toast("${uris.size - got.size}장은 가져오지 못했어요")
+                    askAndSave(got.map { it.first }, got.first().second, defaultCat = EmoStore.EMOJI, album = EmoStore.canSaveToAlbum)
+                }
+            }
+        }
     }
 
-    private fun copyReport() {
-        EmoStore.put(this, "memo", memo.text.toString())
-        val r = StringBuilder()
-        r.append("[이모 전송 시험 결과]\n")
-        r.append("기기: ${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n")
-        r.append("카카오톡: ${EmoStore.kakaoVersion(this)}\n")
-        listOf("t1" to "1 복사→붙여넣기", "t2" to "2 전용 키보드", "t3" to "3 공유하기", "t4" to "4 떠 있는 버튼", "t5" to "5 받은 그림 저장")
-            .forEach { (k, name) -> r.append("$name: ${EmoStore.get(this, k) ?: "안 함"}\n") }
-        EmoStore.all(this).filterKeys { it.startsWith("kbd_") || it.startsWith("bubble_") }
-            .toSortedMap().forEach { (k, v) -> r.append("  ($k) $v\n") }
-        r.append("메모: ${memo.text}\n")
-        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("시험 결과", r.toString()))
-        toast("결과를 복사했어요. Claude 대화창에 붙여넣어 주세요")
+    /** 저장할 때 이름·분류·종류를 고른다. 취소하면 가져온 파일은 지운다. */
+    private fun askAndSave(files: List<File>, defaultName: String, defaultCat: String, album: Boolean) {
+        val title = if (files.size > 1) "그림 ${files.size}장 저장" else "그림 저장"
+        var saved = false
+        editDialog(title, defaultName, defaultCat, null, album = album, onDismiss = {
+            if (!saved) files.forEach { it.delete() }
+        }) { name, cat, sub, toAlbum ->
+            saved = true
+            files.forEachIndexed { i, f ->
+                EmoStore.addEmo(this, f, if (files.size > 1) "$name ${i + 1}" else name, cat, sub)
+            }
+            if (toAlbum) EmoStore.io.execute { files.forEach { EmoStore.saveToAlbum(this, it, sub) } }
+            picker.showCat(cat, sub)
+            toast("${files.size}장 저장했어요 · ${EmoStore.catLabel(cat)} › $sub" + if (toAlbum) " · 휴대폰 앨범 ‘이모_$sub’에도" else "")
+        }
+    }
+
+    /**
+     * 이름·분류·종류 입력창.
+     * album: null이면 앨범 저장 칸을 숨기고, true/false는 처음 체크 상태.
+     */
+    private fun editDialog(
+        title: String,
+        name0: String,
+        cat0: String,
+        sub0: String?,
+        album: Boolean?,
+        onDismiss: () -> Unit = {},
+        onSave: (name: String, cat: String, sub: String, toAlbum: Boolean) -> Unit,
+    ) {
+        val cats = EmoStore.OWN_CATS
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(8), dp(22), dp(4))
+        }
+        fun label(s: String) = TextView(this).apply {
+            text = s
+            textSize = 13f
+            setTextColor(muted)
+            setPadding(0, dp(12), 0, dp(2))
+        }
+
+        box.addView(label("이름 (검색할 때 쓰여요)"))
+        val nameEt = EditText(this).apply {
+            setText(name0)
+            setSingleLine()
+            setSelectAllOnFocus(true)
+        }
+        box.addView(nameEt)
+
+        box.addView(label("분류"))
+        val catSp = Spinner(this)
+        catSp.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, cats.map { it.label })
+        catSp.setSelection(cats.indexOfFirst { it.key == cat0 }.coerceAtLeast(0))
+        box.addView(catSp)
+
+        box.addView(label("종류"))
+        val subSp = Spinner(this)
+        box.addView(subSp)
+        var subs = listOf<String>()
+        fun curCat() = cats[catSp.selectedItemPosition.coerceIn(0, cats.size - 1)].key
+        fun fillSubs(select: String?) {
+            subs = EmoStore.subs(this, curCat())
+            subSp.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, subs + "＋ 새 종류 만들기")
+            subSp.setSelection(subs.indexOf(select).coerceAtLeast(0))
+        }
+        fillSubs(sub0)
+
+        catSp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            var first = true
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (first) {
+                    first = false
+                    return
+                }
+                fillSubs(null)
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        subSp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (position != subs.size) return
+                val et = EditText(this@MainActivity).apply { hint = "예: 회사, 등산, 손주"; setSingleLine() }
+                val wrap = LinearLayout(this@MainActivity).apply { setPadding(dp(22), dp(8), dp(22), 0); addView(et) }
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("새 종류 만들기 · ${EmoStore.catLabel(curCat())}")
+                    .setView(wrap)
+                    .setPositiveButton("만들기") { _, _ ->
+                        val n = et.text.toString().trim()
+                        if (n.isEmpty()) {
+                            subSp.setSelection(0)
+                        } else {
+                            EmoStore.addSub(this@MainActivity, curCat(), n)
+                            fillSubs(n)
+                        }
+                    }
+                    .setNegativeButton("취소") { _, _ -> subSp.setSelection(0) }
+                    .setOnCancelListener { subSp.setSelection(0) }
+                    .show()
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        val albumCb = CheckBox(this).apply {
+            text = "휴대폰 앨범에도 저장 (사진 → 이모_종류 폴더)\n카톡 갤러리에서도 그 폴더로 찾을 수 있어요"
+            textSize = 13.5f
+            isChecked = album == true
+            visibility = if (album != null && EmoStore.canSaveToAlbum) View.VISIBLE else View.GONE
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        box.addView(albumCb)
+
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("저장") { _, _ ->
+                val sub = subs.getOrElse(subSp.selectedItemPosition) { subs.lastOrNull() ?: "기타" }
+                val name = nameEt.text.toString().trim().ifEmpty { "이름 없음" }
+                onSave(name, curCat(), sub, albumCb.visibility == View.VISIBLE && albumCb.isChecked)
+            }
+            .setNegativeButton("취소", null)
+            .setOnDismissListener { onDismiss() }
+            .show()
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()

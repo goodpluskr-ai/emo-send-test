@@ -1,4 +1,4 @@
-name: 시험 앱 APK 만들기
+name: 나만의 이모 APK 만들기
 
 on:
   push:
@@ -18,7 +18,10 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
       - name: APK 빌드
-        run: chmod +x gradlew && ./gradlew assembleDebug --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
       - uses: actions/upload-artifact@v4
         with:
           name: emo-send-test-apk
@@ -29,7 +32,18 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk emo-send-test.apk
           gh release delete test-latest --yes --cleanup-tag || true
           gh release create test-latest emo-send-test.apk \
-            --title "이모 전송 시험 앱 (최신)" \
+            --target "${{ github.sha }}" \
+            --title "나만의 이모 (최신 시험판)" \
             --notes "휴대폰에서 emo-send-test.apk 를 눌러 내려받고 설치하세요. (빌드: ${{ github.sha }})"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: 실패하면 오류 기록 올리기
+        if: failure()
+        run: |
+          touch build.log
+          grep -nE "^e: |error:|What went wrong|FAILURE|Exception" -A4 build.log > build-errors.txt || true
+          gh release delete build-log --yes --cleanup-tag || true
+          gh release create build-log build.log build-errors.txt --prerelease \
+            --target "${{ github.sha }}" --title "빌드 실패 기록" --notes "${{ github.sha }}"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

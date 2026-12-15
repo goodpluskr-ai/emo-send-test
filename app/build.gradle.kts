@@ -11,8 +11,17 @@ android {
         applicationId = "com.emobox.sendtest"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1-test"
+        versionCode = 2
+        versionName = "0.2"
+    }
+    // 서명을 고정해서, 새 버전을 지우지 않고 덮어 설치할 수 있게 한다 (시험판 전용 키)
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
     buildTypes {
         release { isMinifyEnabled = false }

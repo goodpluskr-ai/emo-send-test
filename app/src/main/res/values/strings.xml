@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">이모 전송 시험</string>
-    <string name="ime_name">이모 시험 키보드</string>
+    <string name="app_name">나만의 이모</string>
 </resources>
